@@ -27,7 +27,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p src
-          curl -fsSL "https://codeload.github.com/NousResearch/hermes-agent/tar.gz/${{ inputs.ref }}" \
+          curl -fsSL --retry 6 --retry-delay 10 --retry-all-errors \
+            "https://codeload.github.com/NousResearch/hermes-agent/tar.gz/${{ inputs.ref }}" \
             | tar -xz --strip-components=1 -C src
 
       - uses: actions/setup-node@v4
@@ -64,7 +65,7 @@ jobs:
               node scripts/build/web.mjs --source . --icons . --out hermes_cli/web_dist
               ;;
             tui)
-              node scripts/build/node-deps.mjs --source . --reuse --workspace tui
+              node scripts/build/node-deps.mjs --source . --reuse --workspace ui-tui
               node scripts/build/tui.mjs
               ;;
           esac
