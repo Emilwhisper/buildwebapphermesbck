@@ -1,0 +1,97 @@
+name: build-frontend
+on:
+  workflow_dispatch:
+    inputs:
+      product:
+        description: Which frontend to compile
+        type: choice
+        options: [webapp, web, tui]
+        default: webapp
+      ref:
+        description: Hermes commit SHA or tag
+        required: true
+        default: 0d1146454c1f98757ec420f14ab480c29dc8367e
+      checkout:
+        description: Absolute checkout path on the phone (goes into the receipt)
+        required: true
+        default: /root/.hermes/hermes-agent
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PRODUCT: ${{ inputs.product }}
+      CHECKOUT: ${{ inputs.checkout }}
+    steps:
+      - name: Fetch Hermes source at ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          mkdir -p src
+          curl -fsSL "https://codeload.github.com/NousResearch/hermes-agent/tar.gz/${{ inputs.ref }}" \
+            | tar -xz --strip-components=1 -C src
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+
+      - name: Install pnpm (pinned by pm/lock.json)
+        run: |
+          set -euo pipefail
+          V=$(node -p "require('./src/pm/lock.json').packages.pnpm.version")
+          npm install -g "pnpm@$V"
+          pnpm --version
+
+      - name: Resolve output directory
+        id: out
+        run: |
+          case "$PRODUCT" in
+            webapp) echo "path=apps/desktop/dist-webapp" >> "$GITHUB_OUTPUT" ;;
+            web)    echo "path=hermes_cli/web_dist"      >> "$GITHUB_OUTPUT" ;;
+            tui)    echo "path=ui-tui/dist"              >> "$GITHUB_OUTPUT" ;;
+            *)      echo "unknown product: $PRODUCT" >&2; exit 1 ;;
+          esac
+
+      - name: Build ${{ inputs.product }}
+        working-directory: src
+        run: |
+          node --version && npm --version
+          case "$PRODUCT" in
+            webapp)
+              node apps/desktop/scripts/build-webapp.mjs
+              ;;
+            web)
+              node scripts/build/node-deps.mjs --source . --reuse --workspace web
+              node scripts/build/web.mjs --source . --icons . --out hermes_cli/web_dist
+              ;;
+            tui)
+              node scripts/build/node-deps.mjs --source . --reuse --workspace tui
+              node scripts/build/tui.mjs
+              ;;
+          esac
+
+      - name: Normalize receipt for the phone
+        working-directory: src
+        run: |
+          node -e '
+            const fs = require("fs"), path = require("path");
+            const p = process.argv[1] + "/hermes-build.json";
+            const d = JSON.parse(fs.readFileSync(p, "utf8"));
+            Object.assign(d, { platform: "linux", arch: "arm64", node: "26.12.1" });
+            // Prepared inputs (the web product records web/public, the webapp none) are
+            // compared by absolute path on the phone, so rewrite the runner path to the
+            // checkout path given as the `checkout` input.
+            for (const entry of d.inputs?.prepared ?? []) {
+              const rel = path.relative(process.cwd(), entry.path);
+              if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+                entry.path = path.join(process.env.CHECKOUT, rel);
+              }
+            }
+            fs.writeFileSync(p, JSON.stringify(d) + "\n");
+            console.log(JSON.stringify(d, null, 2));' "${{ steps.out.outputs.path }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ inputs.product }}
+          path: src/${{ steps.out.outputs.path }}
+          if-no-files-found: error
+          retention-days: 7
